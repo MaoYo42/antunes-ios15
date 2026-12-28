@@ -67,7 +67,13 @@ struct CompatNavigationStack<Content: View>: View {
 private struct CompatPathNode<Content: View>: View {
     @Binding var path: [Destination]
     let index: Int
-    let content: () -> Content
+    let content: Content
+
+    init(path: Binding<[Destination]>, index: Int, @ViewBuilder content: () -> Content) {
+        self._path = path
+        self.index = index
+        self.content = content()
+    }
 
     private var isActive: Binding<Bool> {
         Binding(
@@ -81,21 +87,44 @@ private struct CompatPathNode<Content: View>: View {
     }
 
     var body: some View {
-        content()
+        content
             .background(
                 NavigationLink(isActive: isActive) {
-                    if path.count > index {
-                        CompatPathNode<AnyView>(path: $path, index: index + 1) {
-                            AnyView(KumoneDestinationView(destination: path[index]))
-                        }
-                    } else {
-                        EmptyView()
-                    }
+                    CompatLazyPathPush(path: $path, index: index)
                 } label: {
                     EmptyView()
                 }
                 .hidden()
             )
+    }
+}
+
+/// Breaks static type recursion on iOS 15 SwiftUI AttributeGraph by erasing
+/// the next navigation level to `AnyView` and constructing it lazily only when pushed.
+private struct CompatLazyPathPush: View {
+    @Binding var path: [Destination]
+    let index: Int
+
+    var body: some View {
+        if path.count > index {
+            AnyView(
+                CompatPathNode(path: $path, index: index + 1) {
+                    KumoneDestinationView(destination: path[index])
+                }
+            )
+        } else {
+            EmptyView()
+        }
+    }
+}
+
+/// Breaks mutual static type recursion (`CompatNavigationLink` -> `KumoneDestinationView` -> `CompatNavigationLink`)
+/// and defers destination construction until the user actually taps the link on iOS 15.
+private struct CompatLazyDestination: View {
+    let destination: Destination
+
+    var body: some View {
+        AnyView(KumoneDestinationView(destination: destination))
     }
 }
 
@@ -113,7 +142,7 @@ struct CompatNavigationLink<Label: View>: View {
             NavigationLink(value: value, label: label)
         } else {
             NavigationLink {
-                KumoneDestinationView(destination: value)
+                CompatLazyDestination(destination: value)
             } label: {
                 label()
             }
@@ -680,7 +709,19 @@ private struct CompatGenericPathNode<Element: Hashable, DestinationView: View, C
     @Binding var path: [Element]
     let index: Int
     let destinationBuilder: (Element) -> DestinationView
-    let content: () -> Content
+    let content: Content
+
+    init(
+        path: Binding<[Element]>,
+        index: Int,
+        destinationBuilder: @escaping (Element) -> DestinationView,
+        @ViewBuilder content: () -> Content
+    ) {
+        self._path = path
+        self.index = index
+        self.destinationBuilder = destinationBuilder
+        self.content = content()
+    }
 
     private var isActive: Binding<Bool> {
         Binding(
@@ -694,25 +735,33 @@ private struct CompatGenericPathNode<Element: Hashable, DestinationView: View, C
     }
 
     var body: some View {
-        content()
+        content
             .background(
                 NavigationLink(isActive: isActive) {
-                    if path.count > index {
-                        CompatGenericPathNode<Element, DestinationView, AnyView>(
-                            path: $path,
-                            index: index + 1,
-                            destinationBuilder: destinationBuilder
-                        ) {
-                            AnyView(destinationBuilder(path[index]))
-                        }
-                    } else {
-                        EmptyView()
-                    }
+                    CompatLazyGenericPush(path: $path, index: index, destinationBuilder: destinationBuilder)
                 } label: {
                     EmptyView()
                 }
                 .hidden()
             )
+    }
+}
+
+private struct CompatLazyGenericPush<Element: Hashable, DestinationView: View>: View {
+    @Binding var path: [Element]
+    let index: Int
+    let destinationBuilder: (Element) -> DestinationView
+
+    var body: some View {
+        if path.count > index {
+            AnyView(
+                CompatGenericPathNode(path: $path, index: index + 1, destinationBuilder: destinationBuilder) {
+                    destinationBuilder(path[index])
+                }
+            )
+        } else {
+            EmptyView()
+        }
     }
 }
 
